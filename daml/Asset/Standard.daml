@@ -174,7 +174,6 @@ template MintRequest
       do
         assertNotPaused pauseCid
         assertAllowedIssuer permissionCid issuer
-        archive self
         create Holding with
           assetAdmin = assetAdmin
           assetId = assetId
@@ -222,7 +221,6 @@ template BurnRequest
         assertNotPaused pauseCid
         h <- fetch holdingCid
         assertMsg "BURN_TOO_LARGE" (qty <= h.amount)
-        archive self
         archive holdingCid
         create h with amount = h.amount - qty
 
@@ -253,7 +251,6 @@ template Lock
         -- POC workaround: skip mutable-contract fetches during swap settlement.
         assertNotPaused pauseCid
         assertAllowedHolder permissionCid toOwner
-        archive self
         create Holding with
           assetAdmin = assetAdmin
           assetId = assetId
@@ -268,7 +265,6 @@ template Lock
       do
         -- POC workaround: skip mutable-contract fetches during swap abort.
         assertNotPaused pauseCid
-        archive self
         create Holding with
           assetAdmin = assetAdmin
           assetId = assetId
