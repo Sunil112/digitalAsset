@@ -57,3 +57,11 @@ template PauseSwitch
         assertMsg "Only admins can resume the system"
           (owner == ar.superAdmin || elem owner ar.admins)
         create this with paused = False
+
+    -- Viewers must see the switch to fetch it in their own choices (mint, burn, swap).
+    choice AddViewer : ContractId PauseSwitch
+      with
+        viewer : Party
+      controller owner
+      do
+        create this with viewers = viewer :: filter (/= viewer) viewers
