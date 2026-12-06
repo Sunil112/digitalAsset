@@ -20,6 +20,8 @@ interface DamlJsonApiError {
   };
 }
 
+type DamlExerciseResponse<T> = { exerciseResult: T; events?: unknown[] } | T;
+
 interface DamlCreatedContract {
   contractId: string;
   payload: JsonObject;
@@ -107,7 +109,7 @@ export class DamlService {
     return process.env.DAML_JWT_SECRET;
   }
 
-  private generateTokenForParties(parties: string[]): string | undefined {
+  private generateTokenForParties(parties: string[], admin = false): string | undefined {
     const secret = this.jwtSecret;
     if (!secret) return undefined;
 
@@ -119,6 +121,7 @@ export class DamlService {
         applicationId: process.env.DAML_APPLICATION_ID ?? 'digitalAsset',
         actAs: parties,
         readAs: parties,
+        ...(admin ? { admin: true } : {}),
       },
     };
 
@@ -234,8 +237,41 @@ export class DamlService {
       active,
     }, token);
 
+    await this.ensurePauseSwitchViewer(resolvedAdmin, resolvedParticipant);
+
     this.logger.log(`Created participant contract with ID: ${contract.contractId}`);
     return contract;
+  }
+
+  // Registered parties must observe the admin's PauseSwitch, otherwise their own
+  // mint/burn/swap choices fail with DAML_AUTHORIZATION_ERROR when fetching it.
+  private async ensurePauseSwitchViewer(admin: string, viewer: string): Promise<void> {
+    if (admin === viewer) {
+      return;
+    }
+    const pauseContract = await this.findOrCreatePauseSwitch(admin);
+    const viewers = (pauseContract.payload.viewers as string[] | undefined) ?? [];
+    if (viewers.includes(viewer)) {
+      return;
+    }
+    const token = this.generateTokenForParties([admin]);
+    await this.exercise<string>(this.pauseSwitchTemplateId, pauseContract.contractId, 'AddViewer', { viewer }, token);
+    this.logger.log(`Added ${viewer} as PauseSwitch viewer`);
+  }
+
+  // Whitelisted holders/issuers must observe the AssetDirectory to fetch it in SubmitMint/SubmitBurn.
+  private async ensureAssetDirectoryViewer(admin: string, assetId: string, viewer: string): Promise<void> {
+    if (admin === viewer) {
+      return;
+    }
+    const directoryContract = await this.findOrCreateAssetDirectory(admin, assetId);
+    const viewers = (directoryContract.payload.viewers as string[] | undefined) ?? [];
+    if (viewers.includes(viewer)) {
+      return;
+    }
+    const token = this.generateTokenForParties([admin]);
+    await this.exercise<string>(this.assetDirectoryTemplateId, directoryContract.contractId, 'AddViewer', { viewer }, token);
+    this.logger.log(`Added ${viewer} as AssetDirectory viewer for ${assetId}`);
   }
 
   async findParticipantContract(participant: string): Promise<DamlCreatedContract | null> {
@@ -421,6 +457,7 @@ export class DamlService {
     );
 
     this.logger.log(`AllowHolder exercised for ${resolvedHolder} on asset ${assetId}: ${updatedContractId}`);
+    await this.ensureAssetDirectoryViewer(resolvedAdmin, assetId, resolvedHolder);
     return updatedContractId;
   }
 
@@ -460,6 +497,7 @@ export class DamlService {
     );
 
     this.logger.log(`AllowIssuer exercised for ${resolvedIssuer} on asset ${assetId}: ${updatedContractId}`);
+    await this.ensureAssetDirectoryViewer(resolvedAdmin, assetId, resolvedIssuer);
     return updatedContractId;
   }
 
@@ -929,7 +967,7 @@ export class DamlService {
 
     for (const candidateTemplateId of candidateTemplateIds) {
       try {
-        const response = await this.post<T | DamlJsonApiSuccess<T>>(
+        const response = await this.post<DamlExerciseResponse<T> | DamlJsonApiSuccess<DamlExerciseResponse<T>>>(
           'v1/exercise',
           {
             templateId: candidateTemplateId,
@@ -940,7 +978,7 @@ export class DamlService {
           token,
         );
         this.resolvedTemplateIdCache.set(templateId, candidateTemplateId);
-        return this.unwrapResult<T>(response);
+        return this.unwrapExerciseResult<T>(this.unwrapResult(response));
       } catch (error) {
         lastError = error;
         if (!this.isTemplateResolutionError(error)) {
@@ -950,6 +988,13 @@ export class DamlService {
     }
 
     throw lastError;
+  }
+
+  private unwrapExerciseResult<T>(payload: DamlExerciseResponse<T>): T {
+    if (typeof payload === 'object' && payload !== null && 'exerciseResult' in payload) {
+      return payload.exerciseResult;
+    }
+    return payload as T;
   }
 
   private unwrapResult<T>(payload: T | DamlJsonApiSuccess<T>): T {
@@ -1017,7 +1062,9 @@ export class DamlService {
 
   private isTemplateResolutionError(error: unknown): boolean {
     const message = this.extractErrorMessage(error).toLowerCase();
-    return message.includes('cannot resolve any template id from request');
+    // /v1/query reports "cannot resolve any template id from request";
+    // /v1/create and /v1/exercise report "cannot resolve template id, given: ...".
+    return message.includes('cannot resolve any template id') || message.includes('cannot resolve template id');
   }
 
   private extractErrorMessage(error: unknown): string {
@@ -1040,7 +1087,8 @@ export class DamlService {
     const url = `${this.baseUrl}/${endpoint.replace(/^\/+/, '')}`;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 
-    const authToken = overrideToken ?? this.token ?? undefined;
+    // Party-less endpoints (parties, packages) need an admin token when no static token is configured.
+    const authToken = overrideToken ?? this.token ?? this.generateTokenForParties([], true);
     if (authToken) {
       headers.Authorization = `Bearer ${authToken}`;
     }
