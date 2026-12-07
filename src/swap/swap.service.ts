@@ -411,7 +411,7 @@ export class SwapService {
 
   private assertCanLock(request: SwapRequestRecord): void {
     const allowed = [SwapStatus.ACCEPTED, SwapStatus.LEG_A_LOCKED, SwapStatus.LEG_B_LOCKED];
-    if (!allowed.includes;(request.status)) {
+    if (!allowed.includes(request.status)) {
       throw new BadRequestException(`SwapRequest ${request.id} cannot lock from ${request.status}`);
     }
   }
