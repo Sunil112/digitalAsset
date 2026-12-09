@@ -22,6 +22,7 @@
   <a href="#-overview"><img src="https://img.shields.io/badge/📖_Overview-6366F1?style=flat-square" /></a>
   <a href="#-capabilities"><img src="https://img.shields.io/badge/✨_Capabilities-8B5CF6?style=flat-square" /></a>
   <a href="#%EF%B8%8F-high-level-design"><img src="https://img.shields.io/badge/🏗️_Architecture-0EA5E9?style=flat-square" /></a>
+  <a href="#-end-to-end-flow"><img src="https://img.shields.io/badge/🔁_Flow-14B8A6?style=flat-square" /></a>
   <a href="#-requirements-and-setup"><img src="https://img.shields.io/badge/🚀_Setup-10B981?style=flat-square" /></a>
   <a href="#%EF%B8%8F-configuration"><img src="https://img.shields.io/badge/⚙️_Config-F59E0B?style=flat-square" /></a>
   <a href="#-rest-api"><img src="https://img.shields.io/badge/🌐_REST_API-EF4444?style=flat-square" /></a>
@@ -188,12 +189,158 @@ flowchart LR
 | | Step |
 | :---: | --- |
 | ![1](https://img.shields.io/badge/1-6366F1?style=for-the-badge) | A client sends an HTTP request to a NestJS controller. |
-| ![2](https://img.shields.io/badge/2-0EA5E9?style=for-the-badge) | The feature module's service validates and applies the domain operation, then stores supported records in a JSON file under `data/`. |
+| ![2](https://img.shields.io/badge/2-0EA5E9?style=for-the-badge) | The feature module's service applies the domain operation, then stores supported records in a JSON file under `data/`. DTOs carry `class-validator` decorators, but no `ValidationPipe` is registered, so request bodies are not validated at runtime. |
 | ![3](https://img.shields.io/badge/3-10B981?style=for-the-badge) | When DAML integration is enabled, the service calls `DamlService`, which communicates with the configured DAML JSON API and records relevant contract IDs or sync status. |
 | ![4](https://img.shields.io/badge/4-F59E0B?style=for-the-badge) | DAML contracts enforce ledger-side rules such as asset enablement, permissions, pause state, and swap lock/settlement conditions. |
 
 > [!NOTE]
 > The JSON files are application-side persistence and are not a substitute for ledger state. Customers currently exist only in process memory. This storage model is intended for a development/prototype environment, not concurrent or horizontally scaled production deployments.
+
+<img src="https://raw.githubusercontent.com/andreasbm/readme/master/assets/lines/rainbow.png" width="100%" />
+
+## 🔁 End-to-End Flow
+
+The example below uses `BankAdmin` (asset admin, also `DAML_ADMIN_PARTY`), `IssuerBank` (issuer), `Sachin` and `Virat` (holders), and `Dhoni` (swap escrow).
+
+```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {
+  'actorBkg': '#6366F1', 'actorBorder': '#312E81', 'actorTextColor': '#FFFFFF', 'actorLineColor': '#94A3B8',
+  'signalColor': '#0F172A', 'signalTextColor': '#0F172A',
+  'noteBkgColor': '#FDE68A', 'noteBorderColor': '#B45309', 'noteTextColor': '#78350F',
+  'labelBoxBkgColor': '#0EA5E9', 'labelTextColor': '#FFFFFF',
+  'sequenceNumberColor': '#FFFFFF', 'activationBkgColor': '#A7F3D0'
+}}}%%
+sequenceDiagram
+    autonumber
+    box rgb(224, 231, 255) 🏛️ Bank
+        actor Admin as 👑 BankAdmin
+        actor Issuer as 🏦 IssuerBank
+    end
+    box rgb(254, 243, 199) 🏏 Participants
+        actor Sachin as 🏏 Sachin
+        actor Virat as 🏏 Virat
+        actor Dhoni as 🧤 Dhoni (Escrow)
+    end
+    box rgb(209, 250, 229) ⚙️ Platform
+        participant API as 🚀 REST API
+        participant L as 📒 DAML Ledger
+    end
+
+    rect rgb(199, 210, 254)
+    Note over Admin,L: 🧱 SETUP — must complete before minting
+    Admin->>API: POST /parties/parties (each party)
+    API->>L: allocate party, create Participant, add as PauseSwitch viewer
+    Admin->>API: POST /assets, POST /assets/enable
+    API->>L: create AssetDirectory, EnableAsset
+    Admin->>API: POST /relationships (ISSUER / HOLDER)
+    API->>L: AllowIssuer / AllowHolder, add as AssetDirectory viewer
+    end
+
+    rect rgb(167, 243, 208)
+    Note over Issuer,L: 🟢 MINT
+    Issuer->>API: POST /mint
+    API->>L: create MintRequest, SubmitMint
+    Admin->>API: POST /mint/approve
+    API-->>L: ApproveMint → Holding (holdingContractId)
+    end
+
+    rect rgb(254, 202, 202)
+    Note over Sachin,L: 🔥 BURN
+    Sachin->>API: POST /burn (holdingContractId)
+    API->>L: create BurnRequest, SubmitBurn
+    Admin->>API: POST /burn/approve
+    API-->>L: ApproveBurn → reduced Holding (resultingHoldingContractId)
+    end
+
+    rect rgb(253, 230, 138)
+    Note over Sachin,L: 🔄 SWAP
+    Sachin->>API: POST /swap (legA/legB holding IDs)
+    API->>L: create SwapRequest, Propose
+    Virat->>API: POST /swap/accept
+    API->>L: Accept → SwapEscrow
+    Sachin->>API: POST /swap/lock-leg-a
+    API->>L: LockLegA (Holding → Lock)
+    Virat->>API: POST /swap/lock-leg-b
+    API->>L: LockLegB (Holding → Lock)
+    Dhoni->>API: POST /swap/settle
+    API-->>L: SettleAtomic → Holdings delivered to counterparties
+    end
+```
+
+### 🧭 Steps and request bodies
+
+| # | Step | Call | Body |
+| :---: | --- | --- | --- |
+| 1 | Register parties (including the escrow party) | `POST /parties/parties` | `{ "partyId": "Sachin", "organizationName": "Sachin Org", "partyType": "CUSTOMER" }` |
+| 2 | Create and enable each asset | `POST /assets`, `POST /assets/enable` | `{ "adminPartyId": "BankAdmin", "assetId": "USD-TD" }` |
+| 3 | Whitelist issuers and holders | `POST /relationships` | `{ "fromPartyId": "BankAdmin", "toPartyId": "Sachin", "relationshipType": "HOLDER", "assetId": "USD-TD" }` |
+| 4 | Submit mint (issuer) | `POST /mint` | `{ "adminPartyId": "BankAdmin", "assetId": "USD-TD", "issuerPartyId": "IssuerBank", "targetOwnerPartyId": "Sachin", "qty": 1000 }` |
+| 5 | Approve mint (admin) | `POST /mint/approve` | `{ "adminPartyId": "BankAdmin", "issuerPartyId": "IssuerBank", "mintRequestId": "<id>" }` |
+| 6 | Submit burn (holder) | `POST /burn` | `{ "adminPartyId": "BankAdmin", "assetId": "USD-TD", "requestedByPartyId": "Sachin", "holdingContractId": "<holding>", "qty": 100 }` |
+| 7 | Approve burn (admin) | `POST /burn/approve` | `{ "adminPartyId": "BankAdmin", "burnRequestId": "<id>" }` |
+| 8 | Propose swap (party A) | `POST /swap` | `{ "swapId": "SWAP-1", "partyAId": "Sachin", "partyBId": "Virat", "escrowPartyId": "Dhoni", "pauseOwnerPartyId": "BankAdmin", "legAHoldingContractId": "<holding>", "legAQty": 200, "legAAdminPartyId": "BankAdmin", "legBHoldingContractId": "<holding>", "legBQty": 100, "legBAdminPartyId": "BankAdmin" }` |
+| 9 | Accept swap (party B + escrow) | `POST /swap/accept` | `{ "swapRequestId": "<id>", "partyBId": "Virat", "escrowPartyId": "Dhoni" }` |
+| 10 | Lock leg A / leg B (either order) | `POST /swap/lock-leg-a`, `POST /swap/lock-leg-b` | `{ "swapRequestId": "<id>", "partyAId": "Sachin", "escrowPartyId": "Dhoni", "legAAdminPartyId": "BankAdmin" }` (use `partyBId` / `legBAdminPartyId` for leg B) |
+| 11 | Settle (escrow + leg admins) | `POST /swap/settle` | `{ "swapRequestId": "<id>", "escrowPartyId": "Dhoni", "legAAdminPartyId": "BankAdmin", "legBAdminPartyId": "BankAdmin" }` |
+
+Alternative endings: `POST /mint/cancel` (`issuerPartyId`, `mintRequestId`) and `POST /burn/cancel` (`requestedByPartyId`, `burnRequestId`) while `PENDING`; `POST /swap/cancel` (`swapRequestId`, `partyAId`) while `PROPOSED`; `POST /swap/abort` (same body as settle) after acceptance to return any locked holdings to their owners.
+
+### 🔗 Contract ID handoff
+
+| Produced by | Field | Used as |
+| --- | --- | --- |
+| `POST /mint/approve` | `holdingContractId` | `holdingContractId` in `POST /burn`, or `legA/BHoldingContractId` in `POST /swap` |
+| `POST /burn/approve` | `resultingHoldingContractId` | The holder's remaining balance; use it for later burns or swaps |
+| `POST /mint`, `POST /burn`, `POST /swap` | `id` | `mintRequestId`, `burnRequestId`, `swapRequestId` in follow-up actions |
+
+Holdings consumed by burn approval or swap locking are archived on the ledger; always use the latest holding contract ID.
+
+### 🚦 Status lifecycles
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    state "Mint / Burn" as MB {
+        [*] --> PENDING
+        PENDING --> APPROVED: approve
+        PENDING --> CANCELLED: cancel
+    }
+    state "Swap" as SW {
+        state "CANCELLED" as CANCELLED_S
+        [*] --> PROPOSED
+        PROPOSED --> CANCELLED_S: cancel
+        PROPOSED --> ACCEPTED: accept
+        ACCEPTED --> LEG_A_LOCKED: lock-leg-a
+        ACCEPTED --> LEG_B_LOCKED: lock-leg-b
+        LEG_A_LOCKED --> READY_TO_SETTLE: lock-leg-b
+        LEG_B_LOCKED --> READY_TO_SETTLE: lock-leg-a
+        READY_TO_SETTLE --> SETTLED: settle
+        ACCEPTED --> ABORTED: abort
+        LEG_A_LOCKED --> ABORTED: abort
+        LEG_B_LOCKED --> ABORTED: abort
+        READY_TO_SETTLE --> ABORTED: abort
+    }
+
+    classDef pending fill:#FDE68A,stroke:#B45309,color:#78350F,font-weight:bold
+    classDef progress fill:#BAE6FD,stroke:#0369A1,color:#0C4A6E,font-weight:bold
+    classDef success fill:#10B981,stroke:#064E3B,color:#FFFFFF,font-weight:bold
+    classDef stopped fill:#EF4444,stroke:#7F1D1D,color:#FFFFFF,font-weight:bold
+
+    class PENDING,PROPOSED pending
+    class ACCEPTED,LEG_A_LOCKED,LEG_B_LOCKED,READY_TO_SETTLE progress
+    class APPROVED,SETTLED success
+    class CANCELLED,CANCELLED_S,ABORTED stopped
+```
+
+Parties are created `ACTIVE` and toggle between `ACTIVE` and `DEACTIVATED`. Assets are created `DISABLED` and toggle between `DISABLED` and `ENABLED`.
+
+### ⚠️ Flow rules
+
+> [!IMPORTANT]
+> **Complete setup before minting.** Registering a party makes it a viewer of the admin's `PauseSwitch`, and whitelisting makes it a viewer of the `AssetDirectory`; without this, the party's own mint, burn, and swap choices fail with `DAML_AUTHORIZATION_ERROR`. These updates replace the directory, permission, and pause-switch contracts, and existing holdings keep referencing the contract IDs they were created with — so registering or whitelisting parties, or enabling/disabling an asset, after holdings exist can make those holdings unusable for burns and swaps.
+
+> [!WARNING]
+> **Ledger rejections are returned with a 2xx status.** Create calls return `201` and action calls return `200` even when the ledger rejects the command. Always check `metadata.damlSyncStatus` (or `damlSyncStatus` for whitelist calls): `SYNCED` means the ledger accepted it, `SKIPPED` means DAML integration is disabled, and `LOCAL_ONLY` / `SYNC_FAILED` mean it was rejected — the reason is in `damlSyncError` (for example `NOT_ALLOWED_ISSUER`, `INVALID_BURN_QTY`, `ASSET_DISABLED`). A failed action leaves the record in its previous status.
 
 <img src="https://raw.githubusercontent.com/andreasbm/readme/master/assets/lines/rainbow.png" width="100%" />
 
@@ -215,7 +362,7 @@ flowchart LR
 │   ├── Common/             Registry and governance contracts
 │   └── Flow/               Swap request, escrow, and settlement contracts
 ├── 🗂️ data/                Local JSON persistence files
-└── 🧪 test/                End-to-end tests
+└── 🧪 test/                E2E smoke test
 ```
 
 <img src="https://raw.githubusercontent.com/andreasbm/readme/master/assets/lines/rainbow.png" width="100%" />
@@ -269,8 +416,8 @@ DAML integration is disabled unless `DAML_ENABLED=true` **and** `DAML_JSON_API_U
 | 🟢 `DAML_ENABLED` | Enable ledger synchronization | ![true](https://img.shields.io/badge/must_be-true-EF4444?style=flat-square) |
 | 🌐 `DAML_JSON_API_URL` | Base URL for DAML JSON API | ![required](https://img.shields.io/badge/required-when_enabled-EF4444?style=flat-square) e.g. `http://localhost:7575` |
 | 👑 `DAML_ADMIN_PARTY` | Admin party used for participant synchronization and related operations | ![required](https://img.shields.io/badge/required-for_admin_ops-F59E0B?style=flat-square) |
-| 🔑 `DAML_JSON_API_TOKEN` | Bearer token for DAML JSON API requests | ![optional](https://img.shields.io/badge/optional-64748B?style=flat-square) when the API accepts unauthenticated requests |
-| 🔐 `DAML_JWT_SECRET` | Secret used to generate short-lived party-scoped JWTs | ![optional](https://img.shields.io/badge/optional-64748B?style=flat-square) depends on ledger auth setup |
+| 🔑 `DAML_JSON_API_TOKEN` | Static bearer token for DAML JSON API requests that are not party-scoped (party lookup/allocation, package discovery) | ![optional](https://img.shields.io/badge/optional-64748B?style=flat-square) when `DAML_JWT_SECRET` is set; otherwise an admin token is required |
+| 🔐 `DAML_JWT_SECRET` | Secret used to generate short-lived party-scoped JWTs, and an admin JWT when `DAML_JSON_API_TOKEN` is unset | ![optional](https://img.shields.io/badge/optional-64748B?style=flat-square) depends on ledger auth setup |
 | 🏷️ `DAML_LEDGER_ID` | Ledger ID in generated JWT claims | ![sandbox](https://img.shields.io/badge/default-sandbox-10B981?style=flat-square) |
 | 🏷️ `DAML_APPLICATION_ID` | Application ID in generated JWT claims | ![digitalAsset](https://img.shields.io/badge/default-digitalAsset-10B981?style=flat-square) |
 | ⏱️ `DAML_REQUEST_TIMEOUT_MS` | DAML request timeout in milliseconds | ![5000](https://img.shields.io/badge/default-5000-10B981?style=flat-square) when unset or not a valid number |
@@ -388,7 +535,7 @@ All routes are relative to the API origin (for example, `http://localhost:3000`)
   <tr>
     <td align="center" width="25%">
       <img src="https://img.shields.io/badge/🗃️_Common.Registry-6366F1?style=for-the-badge" /><br/><br/>
-      Participant, KYC, asset directory, and asset permission contracts
+      Participant, asset directory, and asset permission contracts
     </td>
     <td align="center" width="25%">
       <img src="https://img.shields.io/badge/🛡️_Common.Governance-8B5CF6?style=for-the-badge" /><br/><br/>
@@ -407,6 +554,9 @@ All routes are relative to the API origin (for example, `http://localhost:3000`)
 
 The DAML contracts are the ledger-side source of truth for ledger operations and enforce authorization and state invariants. The REST layer provides orchestration and local request tracking.
 
+> [!NOTE]
+> Some contract features have no REST endpoint yet: pause/resume (`PauseSwitch.PauseAll` / `ResumeAll`), admin role management (`AdminRole`), holding `Transfer` / `Split` / `Merge`, and swap `Expire`. `DAML_KYC_APPLICATION` is reserved; no KYC template exists in the DAML package.
+
 <img src="https://raw.githubusercontent.com/andreasbm/readme/master/assets/lines/rainbow.png" width="100%" />
 
 ## 🧪 Tests
@@ -419,9 +569,12 @@ The DAML contracts are the ledger-side source of truth for ledger operations and
 
 ```bash
 npm test          # 🧩 unit tests
-npm run test:e2e  # 🔗 end-to-end tests
+npm run test:e2e  # 🔗 e2e smoke test (boots the app and checks GET /)
 npm run test:cov  # 📊 coverage report
 ```
+
+> [!NOTE]
+> The e2e suite does not exercise the DAML flow. Validating mint, burn, and swap end to end requires a running DAML sandbox and JSON API (see [End-to-End Flow](#-end-to-end-flow)).
 
 <!-- ===================== FOOTER ===================== -->
 <p align="center">
