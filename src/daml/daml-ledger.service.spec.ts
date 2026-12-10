@@ -85,6 +85,42 @@ describe('DamlService template id resolution', () => {
     );
   });
 
+  it('tries next package id when create cannot resolve the template in the first package', async () => {
+    const service = new DamlService();
+
+    jest.spyOn<any, any>(service as any, 'get').mockResolvedValueOnce(['bad-pkg', 'good-pkg']);
+    const postSpy = jest
+      .spyOn<any, any>(service as any, 'post')
+      .mockRejectedValueOnce(
+        new InternalServerErrorException(
+          'DAML request failed (400): {"errors":["JsonError: Cannot resolve template ID, given: TemplateId(bad-pkg,Asset.Standard,MintRequest)"],"status":400}',
+        ),
+      )
+      .mockResolvedValueOnce({ status: 200, result: { contractId: 'cid-1', payload: {} } });
+
+    const result = await (service as any).create('Asset.Standard.MintRequest', {}, undefined);
+
+    expect(result).toEqual({ contractId: 'cid-1', payload: {} });
+    expect(postSpy).toHaveBeenLastCalledWith(
+      'v1/create',
+      { templateId: 'good-pkg:Asset.Standard:MintRequest', payload: {} },
+      undefined,
+    );
+  });
+
+  it('returns exerciseResult from exercise responses', async () => {
+    const service = new DamlService();
+
+    jest.spyOn<any, any>(service as any, 'get').mockResolvedValueOnce(['pkg-1']);
+    jest
+      .spyOn<any, any>(service as any, 'post')
+      .mockResolvedValueOnce({ status: 200, result: { exerciseResult: 'new-cid', events: [] } });
+
+    const result = await (service as any).exercise('Asset.Standard.MintRequest', 'old-cid', 'SubmitMint', {}, undefined);
+
+    expect(result).toBe('new-cid');
+  });
+
   it('formats DAML error payload details for diagnostics', () => {
     const service = new DamlService();
 

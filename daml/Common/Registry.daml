@@ -53,6 +53,14 @@ template AssetDirectory
       do
         create this with enabled = False
 
+    -- Viewers must see the directory to fetch it in their own choices (e.g. SubmitMint, SubmitBurn).
+    choice AddViewer : ContractId AssetDirectory
+      with
+        viewer : Party
+      controller admin
+      do
+        create this with viewers = viewer :: filter (/= viewer) viewers
+
 -- AssetPermission controls which holders and issuers are authorized for an asset.
 template AssetPermission
   with
